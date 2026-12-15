@@ -1319,18 +1319,7 @@ pub async fn session_prompt(
 
                     debug!(tool = name, result_len = result.text.len(), error_kind = ?result.error_kind, "Tool executed");
 
-                    match result.error_kind {
-                        None => evidence.tools_ok += 1,
-                        Some(kind) => {
-                            evidence.tools_failed += 1;
-                            if policy_denied || matches!(kind, tools::ToolErrorKind::Denied) {
-                                evidence.tools_denied += 1;
-                            }
-                            if matches!(kind, tools::ToolErrorKind::Timeout) {
-                                evidence.tools_timed_out += 1;
-                            }
-                        }
-                    }
+                    evidence.record_tool_result(result.error_kind, policy_denied);
                     if result.truncated {
                         evidence.outputs_truncated += 1;
                     }
@@ -2404,6 +2393,9 @@ pub fn session_load(state: &AppState, session_id: &str) -> SessionLoadOutcome {
             };
             let mut messages = loaded.messages;
             if loaded.interrupted {
+                if !store.mark_turn_interrupted(session_id) {
+                    return SessionLoadOutcome::Corrupt;
+                }
                 // A `.turn` marker survived — the last turn never
                 // reached durable completion. Mark it in restored
                 // history so the model treats its side effects as
@@ -2477,6 +2469,28 @@ pub fn session_list(state: &AppState) -> Vec<Value> {
 // Result type
 // ---------------------------------------------------------------------------
 
+impl TurnEvidence {
+    fn record_tool_result(&mut self, kind: Option<tools::ToolErrorKind>, policy_denied: bool) {
+        match kind {
+            None => self.tools_ok += 1,
+            Some(kind) => {
+                self.tools_failed += 1;
+                if policy_denied
+                    || matches!(
+                        kind,
+                        tools::ToolErrorKind::Denied | tools::ToolErrorKind::OutOfSandbox
+                    )
+                {
+                    self.tools_denied += 1;
+                }
+                if matches!(kind, tools::ToolErrorKind::Timeout) {
+                    self.tools_timed_out += 1;
+                }
+            }
+        }
+    }
+}
+
 /// Per-turn execution evidence (P1/E13 GoalState): what the turn
 /// actually did, in structured form. Automation reads this instead of
 /// parsing prose — e.g. "did the agent hit a budget wall, and where".
@@ -2494,7 +2508,7 @@ pub struct TurnEvidence {
     /// Tool calls that returned an error kind (policy denies and
     /// timeouts included — they are also counted separately below).
     pub tools_failed: u32,
-    /// Tool calls rejected by policy before executing.
+    /// Tool calls rejected by policy or filesystem scope (a subset of tools_failed).
     pub tools_denied: u32,
     /// Tool calls killed by the per-tool timeout.
     pub tools_timed_out: u32,
@@ -3848,6 +3862,65 @@ mod tests {
             session_load(&state, "owned-sess"),
             SessionLoadOutcome::NotFound
         ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn evidence_counts_scope_denials_separately_from_execution_errors() {
+        let mut evidence = TurnEvidence::default();
+        for kind in [
+            tools::ToolErrorKind::OutOfSandbox,
+            tools::ToolErrorKind::Denied,
+        ] {
+            evidence.record_tool_result(Some(kind), false);
+        }
+        assert_eq!(evidence.tools_denied, 2);
+        evidence.record_tool_result(Some(tools::ToolErrorKind::ExecFailed), false);
+        evidence.record_tool_result(Some(tools::ToolErrorKind::Timeout), false);
+        evidence.record_tool_result(None, false);
+        assert_eq!(evidence.tools_denied, 2);
+        assert_eq!(evidence.tools_failed, 4);
+        assert_eq!(evidence.tools_timed_out, 1);
+        assert_eq!(evidence.tools_ok, 1);
+    }
+
+    #[test]
+    fn session_load_marks_crashed_turn_interrupted() {
+        let dir = std::env::temp_dir().join(format!(
+            "acp-recovery-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = crate::session_store::SessionStore::new(dir.clone()).unwrap();
+        assert!(store.save("crashed", &dir, &[json!({"role":"user","content":"hello"})]));
+        assert!(store.begin_turn("crashed"));
+        let base = AppState::new(cfg_with_image(false));
+        let state = AppState {
+            session_store: Some(std::sync::Arc::new(store)),
+            ..(*base).clone()
+        };
+        assert!(matches!(
+            session_load(&state, "crashed"),
+            SessionLoadOutcome::Loaded
+        ));
+        let marker = std::fs::read_to_string(dir.join("crashed.turn")).unwrap();
+        assert!(marker.contains("state=interrupted\n"), "{marker}");
+        assert!(
+            state
+                .session_store
+                .as_ref()
+                .unwrap()
+                .load("crashed")
+                .unwrap()
+                .unwrap()
+                .interrupted
+        );
+        assert!(
+            state.sessions_read()["crashed"].messages.last().unwrap()["content"]
+                .as_str()
+                .unwrap()
+                .contains("unverified")
+        );
+        drop(state);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

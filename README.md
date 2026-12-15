@@ -410,6 +410,8 @@ When the LLM supports function calling (Ollama with compatible models, OpenAI-co
 | `git_log` | One-line-per-commit log | `max_count` (default 20, max 200) |
 | `git_commit` | Stage listed paths and commit | — |
 
+> **The working directory is not a runtime sandbox.** With the default shell policy (`audit`) or `LLM_POLICY_SHELL=allow`, `bash` can read/write outside the workspace and access the network with the process user's permissions. File deny globs do not constrain shell commands. Set `LLM_POLICY_SHELL=deny` to disable `bash` and all `git_*` tools. To keep shell execution with confinement, enforce filesystem/network limits outside the bridge. There is no built-in scoped-shell mode. See [security boundaries and replay limitations](docs/scope.md#security-boundaries-and-replay-limitations).
+
 File tools (`read_file`, `list_dir`, `search_code`, `write_file`, `edit`) are **sandboxed** to the session's working directory. `bash` and the `git_*` tools run unrestricted commands with the working directory as their cwd — treat that surface like shell access. `web_fetch` is gated by `LLM_WEB_ALLOWLIST` (empty = no web access).
 
 ## ACP protocol support

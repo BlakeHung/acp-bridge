@@ -1412,14 +1412,15 @@ fn execute_write_file(working_dir: &Path, relative_path: &str, content: &str) ->
         Ok(()) => match sandbox.rename(&tmp_rel, &sandbox, rel_target) {
             Ok(()) => {
                 debug!(
-                    path = %relative_path,
+                    path = %canonical_wd.join(cleaned).display(),
                     bytes = content.len(),
                     "write_file"
                 );
                 ToolResult::ok(format!(
-                    "wrote {} bytes to {}",
+                    "wrote {} bytes to {} (workspace-relative path: {})",
                     content.len(),
-                    relative_path
+                    canonical_wd.join(cleaned).display(),
+                    cleaned
                 ))
             }
             Err(e) => {
@@ -2011,6 +2012,31 @@ mod tests {
         assert!(result.text.contains("wrote"));
         assert_eq!(fs::read_to_string(wd.join("hello.txt")).unwrap(), "there\n");
 
+        let _ = fs::remove_dir_all(&wd);
+    }
+
+    #[test]
+    fn write_file_absolute_input_reports_workspace_destination() {
+        let wd = tmpwd();
+        let result = execute_write_file(&wd, "/tmp/hange-outside.txt", "hello");
+        assert_eq!(result.error_kind, None);
+        assert_eq!(
+            result.text,
+            format!(
+                "wrote 5 bytes to {} (workspace-relative path: tmp/hange-outside.txt)",
+                wd.canonicalize()
+                    .unwrap()
+                    .join("tmp/hange-outside.txt")
+                    .display()
+            )
+        );
+        assert_eq!(
+            fs::read_to_string(wd.join("tmp/hange-outside.txt")).unwrap(),
+            "hello"
+        );
+        let reread = execute_read_file(&wd, "tmp/hange-outside.txt", None, None, None);
+        assert_eq!(reread.error_kind, None);
+        assert!(reread.text.contains("hello"));
         let _ = fs::remove_dir_all(&wd);
     }
 
