@@ -661,6 +661,16 @@ impl SessionStore {
     /// otherwise a mid-turn kill is indistinguishable from a clean
     /// pre-turn state.
     pub fn begin_turn(&self, session_id: &str) -> bool {
+        self.write_turn_state(session_id, "in_progress")
+    }
+
+    /// Called only while holding session ownership after a successful recovery.
+    /// Keep crash evidence until a later turn durably completes.
+    pub fn mark_turn_interrupted(&self, session_id: &str) -> bool {
+        self.write_turn_state(session_id, "interrupted")
+    }
+
+    fn write_turn_state(&self, session_id: &str, state: &str) -> bool {
         let (Some(safe), Some(turn)) = (Self::safe_name(session_id), self.turn_path(session_id))
         else {
             return false;
@@ -670,7 +680,7 @@ impl SessionStore {
             let mut f = std::fs::File::create(&tmp)?;
             f.write_all(
                 format!(
-                    "format_version=1\nstate=in_progress\npid={}\n",
+                    "format_version=1\nstate={state}\npid={}\n",
                     std::process::id()
                 )
                 .as_bytes(),
@@ -1189,6 +1199,15 @@ mod tests {
         let loaded = store.load("s8").unwrap().expect("snapshot missing");
         assert!(loaded.interrupted, "pending turn marker must mark load");
 
+        assert!(store.mark_turn_interrupted("s8"));
+        let marker = std::fs::read_to_string(store.turn_path("s8").unwrap()).unwrap();
+        assert!(marker.contains("state=interrupted\n"));
+        assert!(!marker.contains("state=in_progress\n"));
+        assert!(store.load("s8").unwrap().unwrap().interrupted);
+        assert!(store.begin_turn("s8"));
+        assert!(std::fs::read_to_string(store.turn_path("s8").unwrap())
+            .unwrap()
+            .contains("state=in_progress\n"));
         store.end_turn("s8");
         let loaded = store.load("s8").unwrap().expect("snapshot missing");
         assert!(!loaded.interrupted);

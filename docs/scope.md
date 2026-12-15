@@ -229,3 +229,13 @@ cargo test --test clients -- --test-threads=1
 These tests are the contract. If you find a real Client whose
 expectations diverge from what the tests assert, the test is wrong, not
 the Client — open an issue and we will update both.
+## Security boundaries and replay limitations
+
+The 2026-12-15 Hange R1 independent test falsified a runtime-wide “out-of-scope rejection has zero side effects” claim: file tools enforced their boundary, but an allowed `bash` command created a file outside the working directory. The guarantee applies to bounded file tools, not shell execution.
+
+- `bash` and `git_*` run with the bridge process user's permissions. A cwd is only a starting directory. The default `audit` policy logs and executes; `allow` executes too. Neither constrains paths or network access, and file deny globs do not inspect shell commands.
+- Existing restriction option: `LLM_POLICY_SHELL=deny` disables the entire shell capability, including `git_*`. `confirm` is an authorization gate, not isolation: a granted command remains unrestricted. To retain shell execution with confinement, use external OS/container filesystem and egress controls. A future scoped-shell option would require OS-enforced isolation, fail-closed startup on unsupported platforms, and escape tests for absolute paths, symlinks, subprocesses, and network access; command-string filtering is insufficient. This option is not implemented.
+- `write_file` retains its existing leading-slash normalization: `/tmp/example.txt` writes workspace-relative `tmp/example.txt`. Its success message now includes the workspace-qualified destination and the relative path to use with `read_file`. Absolute paths outside the artifact store are not accepted by `read_file`.
+- `toolsDenied` counts both policy and filesystem-scope refusals. It remains a subset of `toolsFailed` (all error results), preserving the evidence API. Consumers must not add these two counters together; execution errors excluding denials are `toolsFailed - toolsDenied`.
+- After successful session recovery under the ownership lock, a surviving `.turn` marker is durably marked `interrupted`. It remains evidence of unverified side effects until a subsequent turn completes durably. Merely inspecting a stored snapshot does not change its marker.
+- Tool journal deduplication is scoped to tool-call delivery within a turn. It does not implement request-level `idempotencyKey` support: resending a prompt in the same session, or after process restart and load, can execute side effects again. Both Hange replay scenarios remain acceptance cases for future request-level deduplication; this fix does not claim exactly-once execution.
